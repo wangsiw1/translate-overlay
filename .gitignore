@@ -1,2 +1,9 @@
 .vscode/
 __pycache__/
+build/
+dist/
+__main__.spec
+.venv/
+.coverage
+.pytest_cache
+

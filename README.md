@@ -148,6 +148,20 @@ The tool is currently only designed to recognize horizontal machine-printed text
 
 
 
+## Tests
+
+From the repository root in a Python 3.12 virtual environment, run
+
+```powershell
+python -m pip install -r requirements-test.txt
+python -m pytest --cov=translate_overlay --cov-branch --cov-report=term-missing
+```
+
+The automated tests use Qt's offscreen platform, synthetic selections, and fake model outputs. They run on Windows in GitHub Actions and report branch coverage. On Python 3.12, the report misses code executed on Qt worker threads even when the tests verify the workers' results.
+
+Follow the [usage steps](#usage) on a Windows desktop to check global hotkeys, real screen capture, and inference with the downloaded models.
+
+
 ### Todo
 
 - [x] Create standalone executable.
