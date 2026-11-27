@@ -1,7 +1,5 @@
 import os
-import re
 import sys
-import json
 from typing import List
 
 import numpy as np
@@ -9,6 +7,7 @@ import onnxruntime as ort
 from tokenizers import Tokenizer
 
 from translate_overlay.translate.base import BaseTranslator
+from translate_overlay.translate.gemma_response import parse_gemma_response
 from translate_overlay.utils.onnx_decode import create_init_past_key_values, batched_beam_search_with_past_new
 from translate_overlay.utils.logger import setup_logger, log_timing
 
@@ -55,7 +54,7 @@ class Gemma3Translator(BaseTranslator):
         #          16326, 236761,    108,   6974,    786,    496,  27355,   1003,
         #          15313,  19180, 236761,    106,    107,    105,   4368,    107]]), 
         # 'attention_mask': array([[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]])}
-        self.eos_id = 106  # <end_of_turn>
+        self.eos_ids = (1, 106)  # <eos>, <end_of_turn>
 
         self.max_length = 1000
 
@@ -100,7 +99,6 @@ class Gemma3Translator(BaseTranslator):
             'Please translate: "{text}"\n'
             '<end_of_turn>\n<start_of_turn>model\n'
         )
-        self.result_regex = re.compile(r'```json(.+?)```', re.S)
 
 
     @log_timing(logger, __name__, "Load model")
@@ -161,7 +159,7 @@ class Gemma3Translator(BaseTranslator):
             decoder_cache_name_dict,
             self.max_length,
             self.beam_size,
-            self.eos_id,
+            self.eos_ids,
         )
     
 
@@ -196,27 +194,7 @@ class Gemma3Translator(BaseTranslator):
     
 
     def _parse_response(self, model_response: str) -> str:
-        match = self.result_regex.search(model_response.replace('\n', ' '))
-
-        if match:
-            try:
-                result = json.loads(match.group(1).strip())
-            except Exception:
-                result = dict()
-
-            if "source_language" not in result:
-                result["source_language"] = "N/A"
-            logger.info(f"Model recognized source language: {result["source_language"]}")
-            if "target_language" not in result:
-                result["target_language"] = "N/A"
-            logger.info(f"Model recognized target language: {result["target_language"]}")
-
-            if "translation" in result:
-                return result["translation"]
-
-        logger.warning("Unable to parse the model response:")
-        logger.warning(model_response)
-        return "Translation failed"
+        return parse_gemma_response(model_response, logger)
 
 
     def translate(self, text: str, target_lang: str, source_lang: str) -> str:
@@ -238,7 +216,7 @@ class Gemma3Translator(BaseTranslator):
 
         output_ids = self._inference(input_ids)
 
-        output_tokens = [item for item in output_ids[0].tolist() if item not in [self.eos_id]]
+        output_tokens = [item for item in output_ids[0].tolist() if item not in self.eos_ids]
         output_text = self._decode_token_ids(output_tokens)
         output_text = self._parse_response(output_text)
 
@@ -270,8 +248,8 @@ class Gemma3Translator(BaseTranslator):
 if __name__ == "__main__":
     # Example usage
     text = "SciPy is a Python module that provides algorithms for mathematics, science, and engineering. It works with NumPy arrays and offers routines for statistics, optimization, integration, linear algebra, and more."
-    text = "Cooking the Perfect 10-Pound Turkey: A Comprehensive Guide"
-    text = "The Ultimate Guide to Cooking Meatloaf: Temperature and Time"
+    # text = "Cooking the Perfect 10-Pound Turkey: A Comprehensive Guide"
+    # text = "The Ultimate Guide to Cooking Meatloaf: Temperature and Time"
     # text = "Stir-fries are a staple in many cuisines, and adding eggs to the mix can elevate the dish to a whole new level. However, cooking eggs in a stir-fry can be a bit tricky, especially for beginners. In this article, we will explore the different techniques and tips for cooking eggs in a stir-fry, so you can achieve a perfect, fluffy, and delicious result every time."
     # model_path = r"E:\work\1-personal\madlad400-3b-mt\onnx"
     model_path = sys.argv[1]

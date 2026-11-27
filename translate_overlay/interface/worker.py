@@ -131,6 +131,7 @@ class TranslateWorker(Worker):
         pieces = self.translator.encode_tokens(text)
 
         segments = [self.translator.decode_tokens(segment) for segment in split_text_tokens(pieces, box_list)]
+        segments.extend([""] * (num_segments - len(segments)))
 
         logger.info(f"Translation: {text}")
         logger.info(f"Segments: {segments}")

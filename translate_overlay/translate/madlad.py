@@ -121,8 +121,8 @@ class MadladTranslator(BaseTranslator):
         }
 
         decoder_inputs = {
-            "encoder_hidden_states": np.repeat(encoder_hidden_states, 1, axis=0),
-            "encoder_attention_mask": np.repeat(encoder_attention_mask, 1, axis=0),
+            "encoder_hidden_states": encoder_hidden_states,
+            "encoder_attention_mask": encoder_attention_mask,
             "use_cache_branch": np.array([False]),
             **past_key_values
         }
@@ -221,8 +221,8 @@ class MadladTranslator(BaseTranslator):
 if __name__ == "__main__":
     # Example usage
     text = "SciPy is a Python module that provides algorithms for mathematics, science, and engineering. It works with NumPy arrays and offers routines for statistics, optimization, integration, linear algebra, and more."
-    text = "Cooking the Perfect 10-Pound Turkey: A Comprehensive Guide"
-    text = "The Ultimate Guide to Cooking Meatloaf: Temperature and Time"
+    # text = "Cooking the Perfect 10-Pound Turkey: A Comprehensive Guide"
+    # text = "The Ultimate Guide to Cooking Meatloaf: Temperature and Time"
     # model_path = r"E:\work\1-personal\madlad400-3b-mt\onnx"
     model_path = sys.argv[1]
     target_lang = sys.argv[2]

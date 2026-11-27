@@ -217,8 +217,8 @@ class Florence2OCR(BaseOCR):
         }
 
         decoder_inputs = {
-            "encoder_hidden_states": np.repeat(encoder_hidden_states, 1, axis=0),
-            "encoder_attention_mask": np.repeat(encoder_attention_mask, 1, axis=0),
+            "encoder_hidden_states": encoder_hidden_states,
+            "encoder_attention_mask": encoder_attention_mask,
             "use_cache_branch": np.array([False]),
             **past_key_values
         }
@@ -255,14 +255,13 @@ class Florence2OCR(BaseOCR):
         inputs = dict()
 
         resized_image = image.resize((768, 768), resample=3, reducing_gap=None)
-        pixel_values = np.array(resized_image, dtype=np.float64) / 255
-        pixel_values = pixel_values.astype(np.float32)
+        pixel_values = np.array(np.asarray(resized_image).transpose(2, 0, 1), dtype=np.float32, order="C")
+        pixel_values /= 255
         mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
         std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-        pixel_values = self.pixel_values_normalize(pixel_values, mean, std)
-        pixel_values = pixel_values.transpose([2, 0, 1])
-        pixel_values = np.expand_dims(pixel_values, axis=0)
-        inputs["pixel_values"] = pixel_values
+        pixel_values -= mean[:, None, None]
+        pixel_values /= std[:, None, None]
+        inputs["pixel_values"] = pixel_values[None]
 
         prompt_ids = self.tokenizer.encode(self.prompt).ids
         prompt_ids = np.array([prompt_ids], dtype=np.int64)

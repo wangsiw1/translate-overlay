@@ -1,6 +1,7 @@
 import heapq
-import numpy as np
 from typing import Dict
+
+import numpy as np
 
 
 def log_softmax(x, axis=-1) -> np.ndarray:
@@ -172,121 +173,105 @@ def batched_beam_search_with_past(
         return beams[0][1]
 
 def batched_beam_search_with_past_new(
-    dec_merged_session: object, 
+    dec_merged_session: object,
     input_name: str,
     start_tokens: np.ndarray,
     decoder_inputs: Dict,
     decoder_cache_name_dict: Dict,
     max_length: int,
-    beam_size: int,
-    eos_id: int,
+    beam_size: int | None,
+    eos_id: int | tuple[int, ...],
     embed_function: object = None,
 ) -> np.ndarray:
-    """
-    Batched beam search for decoder with past_key_values support (merged decoder model).
-    """
+    """Decode a single input using cached greedy or batched beam search."""
+    beam_size = 1 if beam_size is None else beam_size
+    if beam_size < 1:
+        raise ValueError("beam_size must be positive")
 
-    # Each beam: (score, sequence, past_key_values)
-    batch_input_ids = start_tokens  # (beam, input_ids_size)
-    beams = [(0.0, np.array([[]], dtype=np.int64), None)]
-    finished = []
-    first_step = True
-    
-    # Could implement:
-    #   Repetition Penalty
-    #   No repeat N-gram
+    eos_ids = (eos_id,) if isinstance(eos_id, (int, np.integer)) else tuple(eos_id)
+    beams = [(0.0, ())]
+    best_finished = None
+    batch_input_ids = start_tokens
+    if max_length <= 0:
+        return np.empty((1, 0), dtype=np.int64)
 
-    for _ in range(max_length):
-        # Prepare ONNX inputs
-        decoder_inputs[input_name] = batch_input_ids
+    output_names = [node.name for node in dec_merged_session.get_outputs()]
+    cache_outputs = [
+        (idx, decoder_cache_name_dict[name], ".encoder." in name)
+        for idx, name in enumerate(output_names)
+        if name in decoder_cache_name_dict
+    ]
+    shared_inputs = {
+        name: decoder_inputs[name]
+        for name in ("encoder_hidden_states", "encoder_attention_mask")
+        if name in decoder_inputs
+    }
+    position_ids = decoder_inputs.get("position_ids")
 
-        if embed_function is not None:
-            embed_output = embed_function(batch_input_ids)
-            decoder_inputs.update(embed_output)
+    for step in range(max_length):
+        if embed_function is None:
+            decoder_inputs[input_name] = batch_input_ids
+        else:
+            decoder_inputs.update(embed_function(batch_input_ids))
 
-        if not first_step:
-            for cache_name in decoder_cache_name_dict:
-                stacked = np.stack([past[cache_name] for _, _, past in beams], axis=0)
-                decoder_inputs[decoder_cache_name_dict[cache_name]] = stacked
-
-        # Run decoder
         outputs = dec_merged_session.run(None, decoder_inputs)
-        next_token_logits = outputs[0][:, -1, :]  # (beam, vocab_size)
+        logits = outputs[0][:, -1, :]
+        if beam_size == 1:
+            selected = [(0.0, 0, int(logits[0].argmax()))]
+        else:
+            candidates = []
+            for parent, (score, _) in enumerate(beams):
+                row = logits[parent]
+                top_count = min(beam_size, row.size)
+                top_ids = np.argpartition(row, -top_count)[-top_count:].tolist()
+                shifted = row - row.max()
+                log_normalizer = np.log(np.exp(shifted).sum())
+                for token in top_ids:
+                    log_prob = shifted[token] - log_normalizer
+                    candidates.append((score + log_prob, parent, token))
+            del row, shifted
+            selected = heapq.nlargest(beam_size, candidates, key=lambda candidate: candidate[0])
 
-        # Parse new past key value
-        output_names = [node.name for node in dec_merged_session.get_outputs()]
-        output_dicts = []
-        for b in range(len(beams)):
-            output_dict = {}
-            for idx, name in enumerate(output_names):  # skip logits
-                if name not in decoder_cache_name_dict:
-                    continue
-                if outputs[idx].shape[0] == 0:
-                    output_dict[name] = decoder_inputs[decoder_cache_name_dict[name]][b]
-                else:
-                    output_dict[name] = outputs[idx][b]
-            output_dicts.append(output_dict)
-
-        # Get new output token
-        all_candidates = []
-        for beam_idx, (score, seq, past) in enumerate(beams):
-            if seq.shape[1] > 2 and seq[0, -1] == eos_id:
-                finished.append((score, seq))
-                continue
-
-            log_probs = log_softmax(next_token_logits[beam_idx], axis=-1)
-            topk_ids = np.argsort(log_probs)[::-1][:beam_size]
-
-            for token_id in topk_ids:
-                new_seq = np.concatenate([seq, [[token_id]]], axis=-1)
-                new_score = score + log_probs[token_id]
-                new_past = output_dicts[beam_idx]
-                all_candidates.append((new_score, new_seq, new_past))
-
-        # Keep only the best beam_size sequences
-        beams = heapq.nlargest(beam_size, all_candidates, key=lambda x: x[0])
-        # Prepare batch inputs for all beams
-        batch_input_ids = np.concatenate([seq[:, -1:] for _, seq, _ in beams], axis=0)  # (beam, 1)
-        
-        if "position_ids" in decoder_inputs:
-            if first_step:
-                decoder_inputs["position_ids"] = np.repeat(decoder_inputs["position_ids"][:, -1:] + 1, beam_size, axis=0)
+        next_beams = []
+        parents = []
+        for score, parent, token in selected:
+            sequence = beams[parent][1] + (token,)
+            if token in eos_ids:
+                if best_finished is None or score > best_finished[0]:
+                    best_finished = (score, sequence)
             else:
-                decoder_inputs["position_ids"] = decoder_inputs["position_ids"][:, -1:] + 1
+                next_beams.append((score, sequence))
+                parents.append(parent)
 
-        if "encoder_hidden_states" in decoder_inputs:
-            if first_step:
-                decoder_inputs["encoder_hidden_states"] = np.repeat(
-                    decoder_inputs["encoder_hidden_states"], beam_size, axis=0
-                )
+        if not next_beams or (best_finished is not None and best_finished[0] >= next_beams[0][0]):
+            return np.array([best_finished[1]], dtype=np.int64)
+        if step + 1 == max_length:
+            return np.array([next_beams[0][1]], dtype=np.int64)
 
-        if "encoder_attention_mask" in decoder_inputs:
-            if first_step:
-                decoder_inputs["encoder_attention_mask"] = np.repeat(
-                    decoder_inputs["encoder_attention_mask"], beam_size, axis=0
-                )
+        # Keep cache tensors batched. Copy rows only if the next beam batch
+        # needs a different order or size.
+        same_order = parents == list(range(len(beams)))
+        for idx, input_key, is_encoder_cache in cache_outputs:
+            cache = outputs[idx]
+            if cache.shape[0] == 0:
+                cache = decoder_inputs[input_key]
+                # All beams share one source, so its unchanged K/V rows are identical.
+                if is_encoder_cache and cache.shape[0] == len(parents):
+                    continue
+            if not same_order:
+                cache = np.take(cache, parents, axis=0)
+            decoder_inputs[input_key] = cache
+        # The last-token logits are a view of the full (potentially large) prefill output.
+        del logits, outputs
 
-        if "use_cache_branch" in decoder_inputs:
-            if first_step:
-                decoder_inputs["use_cache_branch"] = np.array([True])
+        if len(next_beams) != len(beams):
+            for name, value in shared_inputs.items():
+                decoder_inputs[name] = np.repeat(value, len(next_beams), axis=0)
+        if position_ids is not None:
+            position_ids = position_ids[:1, -1:] + 1
+            decoder_inputs["position_ids"] = np.repeat(position_ids, len(next_beams), axis=0)
+        if step == 0 and "use_cache_branch" in decoder_inputs:
+            decoder_inputs["use_cache_branch"] = np.array([True])
 
-        first_step = False
-
-        # Early stopping
-        if finished:
-            best_finished_score = max(score for score, _ in finished)
-            # Check if any unfinished beam is better than the best finished beam
-            best_unfinished_score = max(
-                score for score, _, _ in beams
-            )
-            if best_finished_score >= best_unfinished_score:
-                break
-
-        if all(seq[0, -1] == eos_id for _, seq, _ in beams):
-            finished.extend(beams)
-            break
-
-    if finished:
-        return max(finished, key=lambda x: x[0])[1]
-    else:
-        return beams[0][1]
+        beams = next_beams
+        batch_input_ids = np.array([[sequence[-1]] for _, sequence in beams], dtype=np.int64)

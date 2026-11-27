@@ -74,11 +74,13 @@ def merge_text_images(image_box_list, max_width=768, gap=3):
 
         image_template.paste(image, (0, y_offset))
         merged_image_dict[merged_image_index]["trd_box_list"].append(box_xyxy)
-        merged_image_dict[merged_image_index]["merged_box_list"].append((0, y_offset, box_xyxy[2], y_offset+image.height))
+        merged_image_dict[merged_image_index]["merged_box_list"].append(
+            (0, y_offset, image.width, y_offset + image.height)
+        )
         y_offset += image.height
 
-    merged_image_dict[merged_image_index]["merged_image"] = image_template
-    merged_image_dict[merged_image_index]["merged_box_list"].append((0, y_offset, box_xyxy[2], y_offset+image.height))
+    if image_template is not None:
+        merged_image_dict[merged_image_index]["merged_image"] = image_template
     return merged_image_dict
 
 
@@ -125,7 +127,7 @@ def group_boxes_to_paragraphs(text_box_list, eps=0.2, gap_ratio=0.5, x_align_thr
 
     boxes_xyxy = [box for _, box in text_box_list]
     if not boxes_xyxy:
-        return []
+        return [], []
 
     height_list = [i[3] - i[1] for i in boxes_xyxy]
     x_mins = [box[0] for box in boxes_xyxy]
@@ -259,9 +261,16 @@ def split_text_tokens(text_tokens, box_list):
     # If space is avaiable near the segment point, segment at space first, so words in languages like English are complete
     # Only for languages like Chinese, Japanese, Thai where space is not need, cut after segment length is long enough
 
+    if not text_tokens:
+        return []
+    if len(box_list) <= 1:
+        return [text_tokens]
+
     piece_lens = [len(piece) for piece in text_tokens]
     total_chars = sum(piece_lens)
-    box_width_list = np.array([box[2] - box[0] for box in box_list])
+    box_width_list = np.array([max(0, box[2] - box[0]) for box in box_list])
+    if not box_width_list.any():
+        box_width_list.fill(1)
     box_width_list_normalized = box_width_list / box_width_list.sum()
     target_lens = np.ceil(box_width_list_normalized * total_chars).astype(int).tolist()
     logger.info(f"Segment target lengths: {target_lens}")
@@ -271,29 +280,20 @@ def split_text_tokens(text_tokens, box_list):
     current_len = 0
 
     for i, (piece, piece_len) in enumerate(zip(text_tokens, piece_lens)):
-        if current and current_len >= target_lens[len(segments)] and len(segments) < len(box_list):
+        if current and len(segments) < len(box_list) - 1 and current_len >= target_lens[len(segments)]:
+            split_at = len(current)
             if not piece.startswith('\u2581'):
-                if any([future_piece.startswith('\u2581') for future_piece in text_tokens[i+1:i+4]]):
-                    pass
-
-                elif any([past_piece.startswith('\u2581') for past_piece in current[-3:]]):
-                    for idx, past_piece in enumerate(current[::-1][:3]):
-                        if past_piece.startswith('\u2581'):
-                            segments.append(current[:len(current)-idx-1])
-                            current = current[len(current)-idx-1:]
-                            current_len = len(current)
-                            logger.info("Complete segment with past beginning piece")
-
+                if any(token.startswith('\u2581') for token in text_tokens[i + 1:i + 4]):
+                    split_at = 0
                 else:
-                    segments.append(current)
-                    current = []
-                    current_len = 0
-                    logger.info("Complete segment with current piece")
-            else:
-                segments.append(current)
-                current = []
-                current_len = 0
-                logger.info("Complete segment with future beginning piece")
+                    for index in range(len(current) - 1, max(0, len(current) - 4), -1):
+                        if current[index].startswith('\u2581'):
+                            split_at = index
+                            break
+            if split_at:
+                segments.append(current[:split_at])
+                current = current[split_at:]
+                current_len = sum(map(len, current))
 
         current.append(piece)
         current_len += piece_len

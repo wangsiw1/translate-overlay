@@ -158,6 +158,10 @@ class Controller(QObject):
     
     def handle_trd_result(self, result, data_id):
         logger.info("Handle TRD result")
+        if not result:
+            self.ocr_finish()
+            return
+
         cropped_image_box_list = list()
         for box_xyxy in result:
             cropped_image = self.processing_image.crop(box_xyxy)
